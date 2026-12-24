@@ -1,8 +1,8 @@
 /*
 ======================
 AS Image Viewer
-v1.9
-01/10/2026
+v1.10
+24/12/2026
 ======================
 AS Image Viewer is a minimalist image viewer application that uses GDI+ for rendering.
 It supports multiple image formats and allows easy navigation and management through a simple GUI interface.
@@ -19,7 +19,8 @@ youtube.com/mesutakcan
 ;@Ahk2Exe-ExeName AS Image Viewer.exe
 ;@Ahk2Exe-SetName AS Image Viewer
 ;@Ahk2Exe-SetDescription A simple and fast image viewer
-;@Ahk2Exe-SetFileVersion 1.9
+;@Ahk2Exe-SetFileVersion 1.10.0.0
+;@Ahk2Exe-SetProductVersion 1.10.0.0
 ;@Ahk2Exe-SetCompanyName akcanSoft
 ;@Ahk2Exe-SetCopyright ©2026 Mesut Akcan
 
@@ -30,7 +31,7 @@ youtube.com/mesutakcan
 #Include "gdip.ahk"
 #Include "langSupport.ahk"
 
-A_ScriptName := "AS Image Viewer v1.9"
+A_ScriptName := "AS Image Viewer v1.10"
 
 appState := {
 	settingsFile: A_ScriptDir "\settings.ini",
@@ -49,7 +50,6 @@ appState := {
 	windowX: 0,
 	windowY: 0,
 	windowPositionLoaded: false,
-	windowPositionDirty: false,
 	settingsAtLoad: Map(),
 	titleBtnWidth: 32,
 	titleBtnHeight: 30,
@@ -60,14 +60,50 @@ appState := {
 	cachedW: 0,
 	cachedH: 0,
 	bitmap: 0,
+	undoBitmap: 0,
+	undoState: 0,
+	cropMode: false,
+	isSelecting: false,
+	hasSelection: false,
+	selX1: 0,
+	selY1: 0,
+	selX2: 0,
+	selY2: 0,
 	originalWidth: 0,
 	originalHeight: 0,
 	imgWidth: 0,
 	imgHeight: 0,
 	zoomFactor: 1,
-	zoomSteps: [1, 2, 5, 10, 15, 20, 30, 40, 50, 60, 80, 100, 125, 150, 175, 200, 300, 500, 700, 1000, 2000, 3000, 5000],
+	zoomSteps: [
+		1,
+		2,
+		5,
+		10,
+		15,
+		20,
+		30,
+		40,
+		50,
+		60,
+		80,
+		100,
+		125,
+		150,
+		175,
+		200,
+		300,
+		500,
+		700,
+		1000,
+		2000,
+		3000,
+		5000
+	],
 	maxDisplayPixels: 25000000,
 	minDisplaySize: 100,
+	restoreAOT: false,
+	foreignHwnd: 0,
+	foreignStart: 0,
 	pToken: 0
 }
 ui := {
@@ -75,6 +111,7 @@ ui := {
 	minButton: 0,
 	closeButton: 0,
 	rcMenu: 0,
+	selMenu: 0,
 	langMenu: 0,
 	langCodeByName: Map(),
 	mnuTxt: {}
@@ -100,6 +137,7 @@ OnMessage(0x0200, HandleCloseButtonMouseMove)
 OnMessage(0x02A3, HandleCloseButtonMouseLeave)
 OnMessage(0x0014, EraseBkgnd)
 OnMessage(0x000F, PaintImage)
+OnMessage(0x0020, HandleSetCursor)
 
 CreateMenu()
 LoadSettings()
@@ -117,7 +155,7 @@ NumpadAdd:: ZoomImage(1)
 NumpadSub:: ZoomImage(-1)
 Numpad0:: ZoomImage(0)
 Numpad1:: ZoomImage(2)
-Delete:: DeleteCurrentImage()
+Delete:: HandleDeleteKey()
 
 F1:: FileInfo()
 F2:: FileProperties()
@@ -125,32 +163,55 @@ F3:: ShowFileInFolder()
 F5:: ShowImage()
 ^o:: OpenFile()
 ^c:: CopyImageToClipboard()
+^x:: CutSelection()
 ^v:: PasteImageFromClipboard()
-Esc:: ToolTip()
+^r:: ToggleCropMode()
+^z:: UndoCrop()
+Enter::
+NumpadEnter:: HandleEnterKey()
+Esc:: HandleEscapeKey()
 
 #HotIf mouseIsOver(ui.gui.Hwnd)
 Down::
-RButton:: ui.rcMenu.Show()
+RButton:: ShowContextMenu()
 WheelUp:: ZoomImage(1)
 WheelDown:: ZoomImage(-1)
 XButton1:: LoadImageByMode("prev")
 XButton2:: LoadImageByMode("next")
 ~MButton::
-~LButton:: HandleMouseClick()
+~*LButton:: HandleMouseClick()
 #HotIf
+
+ShowContextMenu() {
+	global appState, ui
+	if appState.hasSelection {
+		UpdateCropMenuState()
+		ui.selMenu.Show()
+	} else {
+		ui.rcMenu.Show()
+	}
+}
 
 HandleMouseClick() {
 	global appState
+	if (A_ThisHotkey = "~*LButton" && (appState.cropMode || GetKeyState("Ctrl", "P"))) {
+		if (GetKeyState("Ctrl", "P") && appState.hasSelection && IsMouseInsideSelection()) {
+			StartSelectionOrCrop()
+			return
+		}
+		StartSelection()
+		return
+	}
 	if (A_ThisHotkey = A_PriorHotkey && A_TimeSincePriorHotkey < appState.DblClickTime) {
 		switch A_ThisHotkey {
 			case "~MButton":
 				ZoomImage(2)
-			case "~LButton":
+			case "~*LButton":
 				ZoomImage(0)
 		}
 		return
 	}
-	if (A_ThisHotkey = "~LButton") {
+	if (A_ThisHotkey = "~*LButton") {
 		MoveWindow()
 	}
 }
@@ -188,6 +249,13 @@ CreateMenu() {
 		refresh: lang["Menu_refresh"] . "`tF5",
 		copy: lang["Menu_copy"] . "`tCtrl+C",
 		paste: lang["Menu_paste"] . "`tCtrl+V",
+		selectArea: lang["Menu_select_area"] . "`tCtrl+R",
+		crop: lang["Menu_crop"] . "`tEnter",
+		undoCrop: lang["Menu_undo_crop"] . "`tCtrl+Z",
+		copySel: lang["Menu_copy_selection"] . "`tCtrl+C",
+		cutSel: lang["Menu_cut_selection"] . "`tCtrl+X",
+		clearSel: lang["Menu_clear_selection"] . "`tDel",
+		cancelSel: lang["Menu_cancel_selection"] . "`tEsc",
 		fileinfo: lang["Menu_fileinfo"] . "`tF1",
 		fileprop: lang["Menu_fileprop"] . "`tF2",
 		fileinfolder: lang["Menu_fileinfolder"] . "`tF3",
@@ -199,7 +267,43 @@ CreateMenu() {
 		about: lang["Menu_about"]
 	}
 
-	menuItems := [{ text: mnuTxt.open, iconFile: imageres, iconNo: 195 }, { text: mnuTxt.exit, iconFile: imageres, iconNo: 94 }, { separator: true }, { text: "Language", submenu: langMenu, iconFile: shell32, iconNo: 14 }, { separator: true }, { text: mnuTxt.first }, { text: mnuTxt.prev }, { text: mnuTxt.next, iconFile: shell32, iconNo: 298 }, { text: mnuTxt.last }, { separator: true }, { text: mnuTxt.delete, iconFile: shell32, iconNo: 63 }, { separator: true }, { text: mnuTxt.zoomin }, { text: mnuTxt.zoomout }, { text: mnuTxt.fit, iconFile: shell32, iconNo: 16 }, { text: mnuTxt.osize }, { separator: true }, { text: mnuTxt.refresh, iconFile: imageres, iconNo: 230 }, { text: mnuTxt.copy, iconFile: shell32, iconNo: 135 }, { text: mnuTxt.paste, iconFile: shell32, iconNo: 261 }, { separator: true }, { text: mnuTxt.fileinfo, iconFile: shell32, iconNo: 222 }, { text: mnuTxt.fileprop, iconFile: shell32, iconNo: 283 }, { text: mnuTxt.fileinfolder, iconFile: shell32, iconNo: 267 }, { separator: true }, { text: mnuTxt.aot }, { text: mnuTxt.border }, { text: mnuTxt.center }, { separator: true }, { text: mnuTxt.shortcuts, iconFile: shell32, iconNo: 30 }, { text: mnuTxt.githubRepo }, { text: mnuTxt.about, iconFile: shell32, iconNo: 155 }
+	menuItems := [
+		{ text: mnuTxt.open, iconFile: imageres, iconNo: 195 },
+		{ text: mnuTxt.exit, iconFile: imageres, iconNo: 94 },
+		{ separator: true },
+		{ text: "Language", submenu: langMenu, iconFile: shell32, iconNo: 14 },
+		{ separator: true },
+		{ text: mnuTxt.first },
+		{ text: mnuTxt.prev },
+		{ text: mnuTxt.next, iconFile: shell32, iconNo: 298 },
+		{ text: mnuTxt.last },
+		{ separator: true },
+		{ text: mnuTxt.delete, iconFile: shell32, iconNo: 63 },
+		{ separator: true },
+		{ text: mnuTxt.zoomin },
+		{ text: mnuTxt.zoomout },
+		{ text: mnuTxt.fit, iconFile: shell32, iconNo: 16 },
+		{ text: mnuTxt.osize },
+		{ separator: true },
+		{ text: mnuTxt.refresh, iconFile: imageres, iconNo: 230 },
+		{ text: mnuTxt.copy, iconFile: shell32, iconNo: 135 },
+		{ text: mnuTxt.paste, iconFile: shell32, iconNo: 261 },
+		{ separator: true },
+		{ text: mnuTxt.selectArea },
+		{ text: mnuTxt.crop },
+		{ text: mnuTxt.undoCrop, iconFile: shell32, iconNo: 296 },
+		{ separator: true },
+		{ text: mnuTxt.fileinfo, iconFile: shell32, iconNo: 222 },
+		{ text: mnuTxt.fileprop, iconFile: shell32, iconNo: 283 },
+		{ text: mnuTxt.fileinfolder, iconFile: shell32, iconNo: 267 },
+		{ separator: true },
+		{ text: mnuTxt.aot },
+		{ text: mnuTxt.border },
+		{ text: mnuTxt.center },
+		{ separator: true },
+		{ text: mnuTxt.shortcuts, iconFile: shell32, iconNo: 30 },
+		{ text: mnuTxt.githubRepo },
+		{ text: mnuTxt.about, iconFile: shell32, iconNo: 155 }
 	]
 
 	for item in menuItems {
@@ -212,10 +316,36 @@ CreateMenu() {
 			rcMenu.SetIcon(item.text, item.iconFile, item.iconNo)
 	}
 
+	selMenu := Menu()
+	selMenu.Add(mnuTxt.crop, selMenuHandler)
+	selMenu.Add(mnuTxt.copySel, selMenuHandler)
+	selMenu.SetIcon(mnuTxt.copySel, shell32, 135)
+	selMenu.Add(mnuTxt.cutSel, selMenuHandler)
+	selMenu.SetIcon(mnuTxt.cutSel, shell32, 260)
+	selMenu.Add(mnuTxt.clearSel, selMenuHandler)
+	selMenu.Add()
+	selMenu.Add(mnuTxt.undoCrop, selMenuHandler)
+	selMenu.SetIcon(mnuTxt.undoCrop, shell32, 296)
+	selMenu.Add()
+	selMenu.Add(mnuTxt.cancelSel, selMenuHandler)
+
 	ui.rcMenu := rcMenu
+	ui.selMenu := selMenu
 	ui.langMenu := langMenu
 	ui.langCodeByName := langCodeByName
 	ui.mnuTxt := mnuTxt
+}
+
+selMenuHandler(item, *) {
+	global ui
+	switch item {
+		case ui.mnuTxt.crop: CropImage()
+		case ui.mnuTxt.copySel: CopyImageToClipboard()
+		case ui.mnuTxt.cutSel: CutSelection()
+		case ui.mnuTxt.clearSel: ClearSelectedArea()
+		case ui.mnuTxt.undoCrop: UndoCrop()
+		case ui.mnuTxt.cancelSel: ClearSelection()
+	}
 }
 
 LanguageMenuHandler(itemName, itemPos, menuObj) {
@@ -231,7 +361,7 @@ LanguageMenuHandler(itemName, itemPos, menuObj) {
 SetLanguage(code) {
 	global appState
 	LoadLanguage(code)
-	IniWrite(code, appState.settingsFile, "Settings", "Language")
+	SafeIniWrite(code, appState.settingsFile, "Settings", "Language")
 	CreateMenu()
 	ApplyMenuCheckStates()
 }
@@ -242,6 +372,7 @@ ApplyMenuCheckStates() {
 	SetMenuCheck(ui.rcMenu, ui.mnuTxt.aot, IsAlwaysOnTop())
 	SetMenuCheck(ui.rcMenu, ui.mnuTxt.border, HasBorder())
 	SetMenuCheck(ui.rcMenu, ui.mnuTxt.center, appState.centerImage)
+	UpdateCropMenuState()
 	for name, code in ui.langCodeByName
 		SetMenuCheck(ui.langMenu, name, code = currentLangCode)
 }
@@ -274,6 +405,9 @@ menuHandler(item, *) {
 		case ui.mnuTxt.refresh: ShowImage()
 		case ui.mnuTxt.copy: CopyImageToClipboard()
 		case ui.mnuTxt.paste: PasteImageFromClipboard()
+		case ui.mnuTxt.selectArea: ToggleCropMode()
+		case ui.mnuTxt.crop: CropImage()
+		case ui.mnuTxt.undoCrop: UndoCrop()
 		case ui.mnuTxt.fileinfo: FileInfo()
 		case ui.mnuTxt.fileprop: FileProperties()
 		case ui.mnuTxt.fileinfolder: ShowFileInFolder()
@@ -321,6 +455,10 @@ LoadSettings() {
 	)
 }
 
+SafeIniWrite(value, file, section, key) {
+	try IniWrite(value, file, section, key)
+}
+
 SaveSettings() {
 	global appState, ui
 
@@ -341,14 +479,16 @@ SaveSettings() {
 
 	for key, value in current {
 		if (value != appState.settingsAtLoad[key])
-			IniWrite(value, appState.settingsFile, "Settings", key)
+			SafeIniWrite(value, appState.settingsFile, "Settings", key)
 	}
 
-	if appState.windowPositionDirty {
-		try {
+	try {
+		if (!WinGetMinMax(ui.gui) && DllCall("IsWindowVisible", "Ptr", ui.gui.Hwnd)) {
 			WinGetPos(&x, &y, , , ui.gui)
-			IniWrite(x, appState.settingsFile, "Settings", "WindowX")
-			IniWrite(y, appState.settingsFile, "Settings", "WindowY")
+			if (!appState.windowPositionLoaded || x != appState.windowX || y != appState.windowY) {
+				SafeIniWrite(x, appState.settingsFile, "Settings", "WindowX")
+				SafeIniWrite(y, appState.settingsFile, "Settings", "WindowY")
+			}
 		}
 	}
 }
@@ -451,6 +591,10 @@ LoadImage(index, imageFiles := "", folder := "") {
 		newBitmap := cloned
 	}
 
+	ClearSelection()
+	SetCropMode(false)
+	appState.undoBitmap := SafeDisposeBitmap(appState.undoBitmap)
+	appState.undoState := 0
 	ClearRenderCache()
 	SafeDisposeBitmap(appState.bitmap)
 	appState.bitmap := newBitmap
@@ -461,6 +605,7 @@ LoadImage(index, imageFiles := "", folder := "") {
 	appState.imgNo := index
 	appState.lastIndex := index
 	appState.isClipboardImage := false
+	UpdateCropMenuState()
 
 	ShowLoadedImage()
 	return true
@@ -472,7 +617,7 @@ ShowLoadedImage() {
 	appState.originalHeight := Gdip_GetImageHeight(appState.bitmap)
 
 	if (appState.originalWidth > A_ScreenWidth || appState.originalHeight > A_ScreenHeight) {
-		ZoomImage(2)
+		ZoomImage(2, true)
 		return
 	}
 	appState.imgWidth := appState.originalWidth
@@ -597,13 +742,80 @@ PaintImage(wParam, lParam, msg, hwnd) {
 
 	try {
 		if appState.hMemDC {
-			DllCall("BitBlt", "Ptr", hdc, "Int", 0, "Int", 0, "Int", appState.imgWidth, "Int", appState.imgHeight,
-				"Ptr", appState.hMemDC, "Int", 0, "Int", 0, "UInt", 0x00CC0020)
+			if (appState.hasSelection && appState.imgWidth > 0 && appState.imgHeight > 0) {
+				PaintImageWithSelection(hdc)
+			} else {
+				DllCall("BitBlt", "Ptr", hdc, "Int", 0, "Int", 0, "Int", appState.imgWidth, "Int", appState.imgHeight,
+					"Ptr", appState.hMemDC, "Int", 0, "Int", 0, "UInt", 0x00CC0020)
+			}
 		}
 	} finally {
 		DllCall("EndPaint", "Ptr", hwnd, "Ptr", paintStruct.Ptr)
 	}
 	return 0
+}
+
+PaintImageWithSelection(hdc) {
+	global appState
+	w := appState.imgWidth
+	h := appState.imgHeight
+
+	hPaintDC := DllCall("CreateCompatibleDC", "Ptr", hdc, "Ptr")
+	hPaintBmp := DllCall("CreateCompatibleBitmap", "Ptr", hdc, "Int", w, "Int", h, "Ptr")
+	hOldBmp := DllCall("SelectObject", "Ptr", hPaintDC, "Ptr", hPaintBmp, "Ptr")
+	try {
+		DllCall("BitBlt", "Ptr", hPaintDC, "Int", 0, "Int", 0, "Int", w, "Int", h,
+			"Ptr", appState.hMemDC, "Int", 0, "Int", 0, "UInt", 0x00CC0020)
+
+		GetDisplaySelectionRect(&sx, &sy, &sw, &sh)
+		pG := Gdip_GraphicsFromHDC(hPaintDC)
+		if pG {
+			pBrush := 0, pPenBlack := 0, pPenWhite := 0
+			try {
+				DllCall("gdiplus\GdipCreateSolidFill", "UInt", 0x66000000, "UPtr*", &pBrush)
+				if pBrush {
+					if (sy > 0)
+						DllCall("gdiplus\GdipFillRectangleI", "UPtr", pG, "UPtr", pBrush, "Int", 0, "Int", 0, "Int", w, "Int", sy)
+					if (sy + sh < h)
+						DllCall("gdiplus\GdipFillRectangleI", "UPtr", pG, "UPtr", pBrush, "Int", 0, "Int", sy + sh, "Int", w, "Int", h - (sy + sh))
+					if (sx > 0 && sh > 0)
+						DllCall("gdiplus\GdipFillRectangleI", "UPtr", pG, "UPtr", pBrush, "Int", 0, "Int", sy, "Int", sx, "Int", sh)
+					if (sx + sw < w && sh > 0)
+						DllCall("gdiplus\GdipFillRectangleI", "UPtr", pG, "UPtr", pBrush, "Int", sx + sw, "Int", sy, "Int", w - (sx + sw), "Int", sh)
+				}
+
+				if (sw > 0 && sh > 0) {
+					rx := Min(sx, w - 1)
+					ry := Min(sy, h - 1)
+					rw := Max(1, Min(sw, w - rx) - 1)
+					rh := Max(1, Min(sh, h - ry) - 1)
+					DllCall("gdiplus\GdipCreatePen1", "UInt", 0xFF000000, "Float", 1, "Int", 2, "UPtr*", &pPenBlack)
+					DllCall("gdiplus\GdipCreatePen1", "UInt", 0xFFFFFFFF, "Float", 1, "Int", 2, "UPtr*", &pPenWhite)
+					if pPenBlack
+						DllCall("gdiplus\GdipDrawRectangleI", "UPtr", pG, "UPtr", pPenBlack, "Int", rx, "Int", ry, "Int", rw, "Int", rh)
+					if pPenWhite {
+						DllCall("gdiplus\GdipSetPenDashStyle", "UPtr", pPenWhite, "Int", 1)
+						DllCall("gdiplus\GdipDrawRectangleI", "UPtr", pG, "UPtr", pPenWhite, "Int", rx, "Int", ry, "Int", rw, "Int", rh)
+					}
+				}
+			} finally {
+				if pPenWhite
+					DllCall("gdiplus\GdipDeletePen", "UPtr", pPenWhite)
+				if pPenBlack
+					DllCall("gdiplus\GdipDeletePen", "UPtr", pPenBlack)
+				if pBrush
+					DllCall("gdiplus\GdipDeleteBrush", "UPtr", pBrush)
+				Gdip_DeleteGraphics(pG)
+			}
+		}
+
+		DllCall("BitBlt", "Ptr", hdc, "Int", 0, "Int", 0, "Int", w, "Int", h,
+			"Ptr", hPaintDC, "Int", 0, "Int", 0, "UInt", 0x00CC0020)
+	} finally {
+		DllCall("SelectObject", "Ptr", hPaintDC, "Ptr", hOldBmp)
+		DllCall("DeleteObject", "Ptr", hPaintBmp)
+		DllCall("DeleteDC", "Ptr", hPaintDC)
+	}
 }
 
 UpdateRenderCache(force := false) {
@@ -659,7 +871,7 @@ ClearRenderCache() {
 	}
 }
 
-ZoomImage(zoomMode) {
+ZoomImage(zoomMode, keepTopLeft := false) {
 	global appState, ui
 	if (appState.originalWidth < 1)
 		return
@@ -668,8 +880,10 @@ ZoomImage(zoomMode) {
 	visible := DllCall("IsWindowVisible", "Ptr", ui.gui.Hwnd)
 	if visible {
 		WinGetPos(&wx, &wy, &ww, &wh, ui.gui)
-		anchorCX := wx + ww / 2
-		anchorCY := wy + wh / 2
+		if !keepTopLeft {
+			anchorCX := wx + ww / 2
+			anchorCY := wy + wh / 2
+		}
 	}
 
 	minFactor := Min(1, appState.minDisplaySize / Max(appState.originalWidth, appState.originalHeight))
@@ -721,6 +935,7 @@ NextZoomStep(percent, direction) {
 
 toggleAOT(*) {
 	global ui
+	RestoreAlwaysOnTop()
 	WinSetAlwaysOnTop(-1, ui.gui)
 	SetMenuCheck(ui.rcMenu, ui.mnuTxt.aot, IsAlwaysOnTop())
 }
@@ -915,9 +1130,12 @@ MinimizeWindow(*) {
 
 GuiClose(*) {
 	global appState
+	RestoreAlwaysOnTop()
 	SaveSettings()
 	ClearRenderCache()
 	appState.bitmap := SafeDisposeBitmap(appState.bitmap)
+	appState.undoBitmap := SafeDisposeBitmap(appState.undoBitmap)
+	appState.undoState := 0
 	Gdip_Shutdown(appState.pToken)
 	ExitApp()
 }
@@ -930,10 +1148,7 @@ ShowFileInFolder() {
 		return
 	}
 
-	Run('explorer.exe /select,"' appState.imgFile '"')
-	WinWait("ahk_class CabinetWClass")
-	WinActivate("ahk_class CabinetWClass")
-	WinSetAlwaysOnTop(, "A")
+	RunAndBringToFront('explorer.exe /select,"' appState.imgFile '"', "ahk_class CabinetWClass")
 }
 
 DeleteCurrentImage() {
@@ -954,8 +1169,12 @@ DeleteCurrentImage() {
 	ui.minButton.Visible := false
 	ui.closeButton.Visible := false
 	ui.gui.Hide()
+	ClearSelection()
+	SetCropMode(false)
 	ClearRenderCache()
 	appState.bitmap := SafeDisposeBitmap(appState.bitmap)
+	appState.undoBitmap := SafeDisposeBitmap(appState.undoBitmap)
+	appState.undoState := 0
 	appState.lastIndex := 0
 	Sleep(100)
 
@@ -1040,9 +1259,65 @@ FileProperties() {
 		return
 	}
 
-	Run('Properties "' appState.imgFile '"')
-	WinWait("ahk_class #32770")
-	WinSetAlwaysOnTop(, "A")
+	SplitPath(appState.imgFile, , , , &nameNoExt)
+	RunAndBringToFront('Properties "' appState.imgFile '"', nameNoExt " ahk_class #32770", true)
+}
+
+RunAndBringToFront(cmd, winTitle, reuseExisting := false) {
+	global appState, ui
+	known := Map()
+	for hwnd in WinGetList(winTitle)
+		known[hwnd] := true
+	Run(cmd)
+
+	newHwnd := 0
+	timeout := (reuseExisting && known.Count) ? 0 : 3000
+	start := A_TickCount
+	while (!newHwnd && A_TickCount - start < timeout) {
+		for hwnd in WinGetList(winTitle) {
+			if !known.Has(hwnd) {
+				newHwnd := hwnd
+				break
+			}
+		}
+		if !newHwnd
+			Sleep(50)
+	}
+	if !newHwnd
+		newHwnd := WinExist(winTitle)
+	if !newHwnd
+		return
+
+	if IsAlwaysOnTop() {
+		appState.restoreAOT := true
+		WinSetAlwaysOnTop(0, ui.gui)
+	}
+	appState.foreignHwnd := newHwnd
+	appState.foreignStart := A_TickCount
+	WinSetAlwaysOnTop(1, newHwnd)
+	WinSetAlwaysOnTop(0, newHwnd)
+	WinActivate(newHwnd)
+	SetTimer(WatchForeignWindow, 200)
+}
+
+WatchForeignWindow() {
+	global appState, ui
+	if !WinExist(appState.foreignHwnd) {
+		RestoreAlwaysOnTop()
+		return
+	}
+	if (A_TickCount - appState.foreignStart > 1500 && WinActive(ui.gui.Hwnd) && A_TimeIdlePhysical < 400)
+		RestoreAlwaysOnTop()
+}
+
+RestoreAlwaysOnTop() {
+	global appState, ui
+	SetTimer(WatchForeignWindow, 0)
+	if !appState.restoreAOT
+		return
+	appState.restoreAOT := false
+	WinSetAlwaysOnTop(1, ui.gui)
+	SetMenuCheck(ui.rcMenu, ui.mnuTxt.aot, true)
 }
 
 FormatByteSize(int, flags := 0x2) {
@@ -1052,7 +1327,7 @@ FormatByteSize(int, flags := 0x2) {
 }
 
 MoveWindow() {
-	global appState
+	global appState, ui
 	CoordMode("Mouse")
 	MouseGetPos &msX, &msY, &win
 	WinGetPos(&startX, &startY, , , win)
@@ -1060,12 +1335,16 @@ MoveWindow() {
 		SetTimer(WatchMouse, 10)
 
 	WatchMouse() {
-		global appState
+		global appState, ui
 		if !GetKeyState("LButton", "P") {
 			SetTimer(, 0)
 			WinGetPos(&endX, &endY, , , win)
-			if (endX != startX || endY != startY)
-				appState.windowPositionDirty := true
+			if (endX != startX || endY != startY) {
+				if appState.centerImage {
+					appState.centerImage := false
+					ui.rcMenu.Uncheck(ui.mnuTxt.center)
+				}
+			}
 			ToolTip()
 			return
 		}
@@ -1098,14 +1377,419 @@ PasteImageFromClipboard() {
 		return
 	}
 
+	ClearSelection()
+	SetCropMode(false)
+	appState.undoBitmap := SafeDisposeBitmap(appState.undoBitmap)
+	appState.undoState := 0
 	ClearRenderCache()
 	SafeDisposeBitmap(appState.bitmap)
 	appState.bitmap := pBitmap
 	appState.isClipboardImage := true
 	appState.imgFile := lang["FileInfo_clipboard"]
 	appState.lastIndex := 0
+	UpdateCropMenuState()
 
 	ShowLoadedImage()
+}
+
+HandleSetCursor(wParam, lParam, msg, hwnd) {
+	global appState, ui
+	if (hwnd = ui.gui.Hwnd && (appState.cropMode || appState.isSelecting || GetKeyState("Ctrl", "P"))) {
+		hCur := DllCall("LoadCursor", "Ptr", 0, "Ptr", 32515, "Ptr")
+		DllCall("SetCursor", "Ptr", hCur)
+		return 1
+	}
+}
+
+HandleDeleteKey() {
+	global appState
+	if appState.hasSelection
+		ClearSelectedArea()
+	else
+		DeleteCurrentImage()
+}
+
+HandleEnterKey() {
+	global appState
+	if appState.hasSelection
+		CropImage()
+}
+
+HandleEscapeKey() {
+	global appState
+	if appState.hasSelection {
+		ClearSelection()
+		return
+	}
+	if appState.cropMode {
+		SetCropMode(false)
+		return
+	}
+	ToolTip()
+}
+
+ToggleCropMode() {
+	global appState
+	if !appState.bitmap
+		return
+	SetCropMode(!appState.cropMode)
+}
+
+SetCropMode(enabled) {
+	global appState
+	appState.cropMode := !!enabled
+	UpdateCropMenuState()
+	if (appState.cropMode && mouseIsOver(ui.gui.Hwnd)) {
+		hCur := DllCall("LoadCursor", "Ptr", 0, "Ptr", 32515, "Ptr")
+		DllCall("SetCursor", "Ptr", hCur)
+	}
+}
+
+UpdateCropMenuState() {
+	global appState, ui
+	if !IsObject(ui.rcMenu) || !ui.mnuTxt.HasOwnProp("crop")
+		return
+	SetMenuCheck(ui.rcMenu, ui.mnuTxt.selectArea, appState.cropMode)
+	if appState.hasSelection
+		ui.rcMenu.Enable(ui.mnuTxt.crop)
+	else
+		ui.rcMenu.Disable(ui.mnuTxt.crop)
+	if appState.undoBitmap {
+		ui.rcMenu.Enable(ui.mnuTxt.undoCrop)
+		if IsObject(ui.selMenu)
+			ui.selMenu.Enable(ui.mnuTxt.undoCrop)
+	} else {
+		ui.rcMenu.Disable(ui.mnuTxt.undoCrop)
+		if IsObject(ui.selMenu)
+			ui.selMenu.Disable(ui.mnuTxt.undoCrop)
+	}
+}
+
+ClearSelection() {
+	global appState, ui
+	wasSelected := appState.hasSelection
+	appState.isSelecting := false
+	appState.hasSelection := false
+	appState.selX1 := 0
+	appState.selY1 := 0
+	appState.selX2 := 0
+	appState.selY2 := 0
+	UpdateCropMenuState()
+	if (wasSelected && ui.gui.Hwnd)
+		DllCall("InvalidateRect", "Ptr", ui.gui.Hwnd, "Ptr", 0, "Int", false)
+}
+
+GetImageSelectionRect(&x, &y, &w, &h) {
+	global appState
+	x := Max(0, Min(appState.selX1, appState.selX2))
+	y := Max(0, Min(appState.selY1, appState.selY2))
+	r := Min(appState.originalWidth, Max(appState.selX1, appState.selX2))
+	b := Min(appState.originalHeight, Max(appState.selY1, appState.selY2))
+	w := r - x
+	h := b - y
+}
+
+GetDisplaySelectionRect(&sx, &sy, &sw, &sh) {
+	global appState
+	GetImageSelectionRect(&ix, &iy, &iw, &ih)
+	sx := Round(ix * appState.imgWidth / appState.originalWidth)
+	sy := Round(iy * appState.imgHeight / appState.originalHeight)
+	sr := Round((ix + iw) * appState.imgWidth / appState.originalWidth)
+	sb := Round((iy + ih) * appState.imgHeight / appState.originalHeight)
+	sw := Max(0, sr - sx)
+	sh := Max(0, sb - sy)
+}
+
+ClientToImageCoords(cx, cy, &ix, &iy) {
+	global appState
+	cx := Max(0, Min(cx, appState.imgWidth))
+	cy := Max(0, Min(cy, appState.imgHeight))
+	ix := Round(cx * appState.originalWidth / appState.imgWidth)
+	iy := Round(cy * appState.originalHeight / appState.imgHeight)
+}
+
+IsMouseInsideSelection() {
+	global appState, ui
+	if !appState.hasSelection
+		return false
+	CoordMode("Mouse", "Screen")
+	MouseGetPos(&mx, &my)
+	WinGetClientPos(&wx, &wy, , , ui.gui)
+	cx := mx - wx
+	cy := my - wy
+	GetDisplaySelectionRect(&sx, &sy, &sw, &sh)
+	return (cx >= sx && cx <= sx + sw && cy >= sy && cy <= sy + sh)
+}
+
+StartSelectionOrCrop() {
+	global appState, ui
+	CoordMode("Mouse", "Screen")
+	MouseGetPos(&startMX, &startMY)
+	SetTimer(WatchClickOrDrag, 10)
+
+	WatchClickOrDrag() {
+		if !GetKeyState("LButton", "P") {
+			SetTimer(, 0)
+			CropImage()
+			return
+		}
+		CoordMode("Mouse", "Screen")
+		MouseGetPos(&curMX, &curMY)
+		if (Abs(curMX - startMX) >= 4 || Abs(curMY - startMY) >= 4) {
+			SetTimer(, 0)
+			StartSelection(startMX, startMY)
+		}
+	}
+}
+
+StartSelection(overrideStartMX := "", overrideStartMY := "") {
+	global appState, ui
+	if (!appState.bitmap || appState.imgWidth < 1 || appState.imgHeight < 1)
+		return
+
+	CoordMode("Mouse", "Screen")
+	if (overrideStartMX != "" && overrideStartMY != "") {
+		mx := overrideStartMX
+		my := overrideStartMY
+	} else {
+		MouseGetPos(&mx, &my)
+	}
+	WinGetClientPos(&wx, &wy, , , ui.gui)
+	startCX := Max(0, Min(mx - wx, appState.imgWidth))
+	startCY := Max(0, Min(my - wy, appState.imgHeight))
+	ClientToImageCoords(startCX, startCY, &startIX, &startIY)
+
+	appState.isSelecting := true
+	appState.hasSelection := true
+	appState.selX1 := startIX
+	appState.selY1 := startIY
+	appState.selX2 := startIX
+	appState.selY2 := startIY
+	lastCX := startCX
+	lastCY := startCY
+	DllCall("InvalidateRect", "Ptr", ui.gui.Hwnd, "Ptr", 0, "Int", false)
+
+	SetTimer(WatchSelection, 10)
+
+	WatchSelection() {
+		global appState, ui
+		if !GetKeyState("LButton", "P") {
+			SetTimer(, 0)
+			appState.isSelecting := false
+			ToolTip()
+			GetDisplaySelectionRect(&sx, &sy, &sw, &sh)
+			GetImageSelectionRect(&ix, &iy, &iw, &ih)
+			if (sw < 2 || sh < 2 || iw < 1 || ih < 1)
+				ClearSelection()
+			else
+				UpdateCropMenuState()
+			return
+		}
+
+		CoordMode("Mouse", "Screen")
+		MouseGetPos(&curMX, &curMY)
+		WinGetClientPos(&curWX, &curWY, , , ui.gui)
+		cx := Max(0, Min(curMX - curWX, appState.imgWidth))
+		cy := Max(0, Min(curMY - curWY, appState.imgHeight))
+		if (cx = lastCX && cy = lastCY)
+			return
+		lastCX := cx
+		lastCY := cy
+
+		ClientToImageCoords(cx, cy, &ix, &iy)
+		appState.selX2 := ix
+		appState.selY2 := iy
+		GetImageSelectionRect(&rx, &ry, &rw, &rh)
+		CoordMode("ToolTip", "Screen")
+		ToolTip(rx ", " ry "  (" rw " x " rh ")", curMX + 16, curMY + 16)
+		DllCall("InvalidateRect", "Ptr", ui.gui.Hwnd, "Ptr", 0, "Int", false)
+	}
+}
+
+CreateCroppedBitmap(srcBitmap, x, y, w, h) {
+	newBitmap := Gdip_CreateBitmap(w, h)
+	if !newBitmap
+		return 0
+
+	G := Gdip_GraphicsFromImage(newBitmap)
+	if !G {
+		SafeDisposeBitmap(newBitmap)
+		return 0
+	}
+
+	DllCall("gdiplus\GdipSetInterpolationMode", "UPtr", G, "Int", 5)
+	DllCall("gdiplus\GdipSetPixelOffsetMode", "UPtr", G, "Int", 4)
+	DllCall("gdiplus\GdipDrawImageRectRectI", "UPtr", G, "UPtr", srcBitmap
+		, "Int", 0, "Int", 0, "Int", w, "Int", h
+		, "Int", x, "Int", y, "Int", w, "Int", h
+		, "Int", 2, "UPtr", 0, "UPtr", 0, "UPtr", 0)
+	Gdip_DeleteGraphics(G)
+	return newBitmap
+}
+
+CropImage() {
+	global appState, ui
+	if !appState.bitmap
+		return false
+	if !appState.hasSelection {
+		ToggleCropMode()
+		return false
+	}
+
+	GetImageSelectionRect(&x, &y, &w, &h)
+	if (w < 1 || h < 1) {
+		ClearSelection()
+		return false
+	}
+	if (w = appState.originalWidth && h = appState.originalHeight) {
+		ClearSelection()
+		SetCropMode(false)
+		return false
+	}
+
+	GetDisplaySelectionRect(&sx, &sy, &sw, &sh)
+	WinGetClientPos(&winClientX, &winClientY, , , ui.gui)
+	targetClientX := winClientX + sx
+	targetClientY := winClientY + sy
+
+	newBitmap := CreateCroppedBitmap(appState.bitmap, x, y, w, h)
+	if !newBitmap
+		return false
+
+	WinGetPos(&prevX, &prevY, , , ui.gui)
+	appState.undoState := { x: prevX, y: prevY, centerImage: appState.centerImage, zoomFactor: appState.zoomFactor }
+	SafeDisposeBitmap(appState.undoBitmap)
+	appState.undoBitmap := appState.bitmap
+	appState.bitmap := newBitmap
+
+	appState.centerImage := false
+	if IsObject(ui.rcMenu) && ui.mnuTxt.HasOwnProp("center")
+		ui.rcMenu.Uncheck(ui.mnuTxt.center)
+
+	ClearSelection()
+	SetCropMode(false)
+	ClearRenderCache()
+
+	appState.originalWidth := w
+	appState.originalHeight := h
+	appState.imgWidth := Max(1, Round(w * appState.zoomFactor))
+	appState.imgHeight := Max(1, Round(h * appState.zoomFactor))
+	UpdateRenderCache(true)
+
+	getLong := DllCall.Bind(A_PtrSize = 8 ? "GetWindowLongPtr" : "GetWindowLong", "Ptr", ui.gui.Hwnd)
+	rc := Buffer(16, 0)
+	NumPut("Int", appState.imgWidth, "Int", appState.imgHeight, rc, 8)
+	DllCall("AdjustWindowRectEx", "Ptr", rc, "UInt", getLong("Int", -16, "Ptr"), "Int", false, "UInt", getLong("Int", -20, "Ptr"))
+	frameLeft := NumGet(rc, 0, "Int")
+	frameTop := NumGet(rc, 4, "Int")
+	outerW := NumGet(rc, 8, "Int") - frameLeft
+	outerH := NumGet(rc, 12, "Int") - frameTop
+	targetX := targetClientX + frameLeft
+	targetY := targetClientY + frameTop
+
+	DllCall("SetWindowPos", "Ptr", ui.gui.Hwnd, "Ptr", 0, "Int", targetX, "Int", targetY, "Int", outerW, "Int", outerH, "UInt", 0x14)
+	DllCall("RedrawWindow", "Ptr", ui.gui.Hwnd, "Ptr", 0, "Ptr", 0, "UInt", 0x501)
+	PositionTitleButtons(appState.imgWidth)
+	UpdateTitleButtonsVisibility()
+	return true
+}
+
+CutSelection() => ClearSelectedArea(true)
+
+ClearSelectedArea(copyToClipboard := false) {
+	global appState, ui
+	if (!appState.bitmap || !appState.hasSelection)
+		return false
+
+	GetImageSelectionRect(&x, &y, &w, &h)
+	if (w < 1 || h < 1)
+		return false
+
+	if copyToClipboard
+		CopyImageToClipboard()
+
+	newBitmap := CloneBitmap(appState.bitmap)
+	if !newBitmap
+		return false
+
+	G := Gdip_GraphicsFromImage(newBitmap)
+	if !G {
+		SafeDisposeBitmap(newBitmap)
+		return false
+	}
+	pBrush := 0
+	try {
+		DllCall("gdiplus\GdipCreateSolidFill", "UInt", 0xFFFFFFFF, "UPtr*", &pBrush)
+		if pBrush
+			DllCall("gdiplus\GdipFillRectangleI", "UPtr", G, "UPtr", pBrush, "Int", x, "Int", y, "Int", w, "Int", h)
+	} finally {
+		if pBrush
+			DllCall("gdiplus\GdipDeleteBrush", "UPtr", pBrush)
+		Gdip_DeleteGraphics(G)
+	}
+
+	appState.undoState := 0
+	SafeDisposeBitmap(appState.undoBitmap)
+	appState.undoBitmap := appState.bitmap
+	appState.bitmap := newBitmap
+
+	ClearSelection()
+	UpdateRenderCache(true)
+	DllCall("InvalidateRect", "Ptr", ui.gui.Hwnd, "Ptr", 0, "Int", false)
+	return true
+}
+
+UndoCrop() {
+	global appState, ui
+	if !appState.undoBitmap
+		return false
+
+	savedState := appState.undoState
+	SafeDisposeBitmap(appState.bitmap)
+	appState.bitmap := appState.undoBitmap
+	appState.undoBitmap := 0
+	appState.undoState := 0
+
+	ClearSelection()
+	SetCropMode(false)
+	ClearRenderCache()
+
+	if IsObject(savedState) {
+		appState.originalWidth := Gdip_GetImageWidth(appState.bitmap)
+		appState.originalHeight := Gdip_GetImageHeight(appState.bitmap)
+		appState.zoomFactor := savedState.zoomFactor
+		appState.imgWidth := Max(1, Round(appState.originalWidth * appState.zoomFactor))
+		appState.imgHeight := Max(1, Round(appState.originalHeight * appState.zoomFactor))
+		appState.centerImage := savedState.centerImage
+		if IsObject(ui.rcMenu) && ui.mnuTxt.HasOwnProp("center")
+			SetMenuCheck(ui.rcMenu, ui.mnuTxt.center, appState.centerImage)
+
+		if appState.centerImage {
+			ShowGui()
+		} else {
+			UpdateRenderCache(true)
+			getLong := DllCall.Bind(A_PtrSize = 8 ? "GetWindowLongPtr" : "GetWindowLong", "Ptr", ui.gui.Hwnd)
+			rc := Buffer(16, 0)
+			NumPut("Int", appState.imgWidth, "Int", appState.imgHeight, rc, 8)
+			DllCall("AdjustWindowRectEx", "Ptr", rc, "UInt", getLong("Int", -16, "Ptr"), "Int", false, "UInt", getLong("Int", -20, "Ptr"))
+			outerW := NumGet(rc, 8, "Int") - NumGet(rc, 0, "Int")
+			outerH := NumGet(rc, 12, "Int") - NumGet(rc, 4, "Int")
+			targetX := savedState.x
+			targetY := savedState.y
+			if !IsWindowPositionOnScreen(targetX, targetY) {
+				targetX := 0
+				targetY := 0
+			}
+			DllCall("SetWindowPos", "Ptr", ui.gui.Hwnd, "Ptr", 0, "Int", targetX, "Int", targetY, "Int", outerW, "Int", outerH, "UInt", 0x14)
+			DllCall("RedrawWindow", "Ptr", ui.gui.Hwnd, "Ptr", 0, "Ptr", 0, "UInt", 0x501)
+			PositionTitleButtons(appState.imgWidth)
+			UpdateTitleButtonsVisibility()
+		}
+		return true
+	}
+
+	ShowLoadedImage()
+	return true
 }
 
 Shortcuts(*) {
@@ -1130,7 +1814,12 @@ Shortcuts(*) {
 		lang["Shortcuts_kb_f5"],
 		lang["Shortcuts_kb_ctrl_o"],
 		lang["Shortcuts_kb_ctrl_c"],
+		lang["Shortcuts_kb_ctrl_x"],
 		lang["Shortcuts_kb_ctrl_v"],
+		lang["Shortcuts_kb_ctrl_r"],
+		lang["Shortcuts_kb_enter"],
+		lang["Shortcuts_kb_ctrl_z"],
+		lang["Shortcuts_kb_del_clear_sel"],
 		lang["Shortcuts_kb_esc"],
 		lang["Shortcuts_kb_alt_f4"]
 	]
@@ -1144,7 +1833,9 @@ Shortcuts(*) {
 		lang["Shortcuts_mouse_4"],
 		lang["Shortcuts_mouse_5"],
 		lang["Shortcuts_mouse_left_dbl"],
-		lang["Shortcuts_mouse_middle_dbl"]
+		lang["Shortcuts_mouse_middle_dbl"],
+		lang["Shortcuts_mouse_ctrl_drag"],
+		lang["Shortcuts_mouse_ctrl_click_crop"]
 	]
 
 	txt := ""
@@ -1161,6 +1852,21 @@ CopyImageToClipboard() {
 	global appState, ui
 	if !appState.bitmap {
 		MsgBox(lang["File_nofile"], , "Icon! 4096")
+		return
+	}
+	if appState.hasSelection {
+		GetImageSelectionRect(&x, &y, &w, &h)
+		if (w < 1 || h < 1)
+			return
+		pCrop := CreateCroppedBitmap(appState.bitmap, x, y, w, h)
+		if !pCrop {
+			MsgBox(lang["File_copy_failed"], , "Icon! 4096")
+			return
+		}
+		ok := Gdip_SetBitmapToClipboard(pCrop, ui.gui.Hwnd)
+		SafeDisposeBitmap(pCrop)
+		if !ok
+			MsgBox(lang["File_copy_failed"], , "Icon! 4096")
 		return
 	}
 	if !Gdip_SetBitmapToClipboard(appState.bitmap, ui.gui.Hwnd)

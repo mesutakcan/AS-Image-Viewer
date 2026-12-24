@@ -1,9 +1,9 @@
-# AS Image Viewer v1.9
+# AS Image Viewer v1.10
 
 [![AutoHotkey](https://img.shields.io/badge/Language-AutoHotkey_v2-green.svg)](https://www.autohotkey.com/)
 [![Platform](https://img.shields.io/badge/Platform-Windows-blue.svg)](https://www.microsoft.com/windows)
 [![License](https://img.shields.io/badge/License-GPL_v3-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/Version-1.9-brightgreen.svg)](https://github.com/mesutakcan/AS-Image-Viewer/releases) 
+[![Version](https://img.shields.io/badge/Version-1.10-brightgreen.svg)](https://github.com/mesutakcan/AS-Image-Viewer/releases) 
 
 ![GitHub stars](https://img.shields.io/github/stars/mesutakcan/AS-Image-Viewer?style=social)
 ![GitHub forks](https://img.shields.io/github/forks/mesutakcan/AS-Image-Viewer?style=social)
@@ -12,7 +12,7 @@
 
 AS Image Viewer is a minimalist image viewer application that uses GDI+ for rendering. It supports multiple image formats and allows easy navigation and management through a simple GUI interface.
 
-![Screenshot v1.1](docs/app-screen-shot.jpg "Screenshot v1.1")
+![Screenshot](docs/app-screen-shot.jpg "Screenshot")
 
 ## Features
 
@@ -40,6 +40,8 @@ AS Image Viewer is a minimalist image viewer application that uses GDI+ for rend
 - More precise zoom levels, including high magnification
 - Improved image loading and memory handling
 - Fixed an issue where the image could disappear after the window was moved off-screen and then brought back
+- Rectangular area selection and in-memory cropping, keeping the cropped area at its exact screen position
+- Selection actions: Crop, Copy, Cut, Clear to white, Undo, and Cancel via context menu or shortcuts
 
 ## Requirements
 
@@ -133,22 +135,28 @@ This application uses a trimmed-down local copy of the GDI+ support library: [gd
 `F2`: File properties\
 `F3`: Show file in folder\
 `F5`: Refresh\
-`Del`: Delete image\
+`Del`: Delete image (or clear selected area to white when a selection is active)\
 `Ctrl+O`: Open image file\
-`Ctrl+C`: Copy image to clipboard\
+`Ctrl+C`: Copy image or selected area to clipboard\
+`Ctrl+X`: Cut selected area to clipboard (fills with white)\
 `Ctrl+V`: Paste image from clipboard\
-`Esc`: Close file info\
+`Ctrl+R`: Toggle selection mode\
+`Enter / Numpad Enter`: Crop selection\
+`Ctrl+Z`: Undo\
+`Esc`: Cancel selection / exit selection mode / close file info\
 `Alt+F4`: Exit App
 
 ### Mouse:
 
-**Right click**: Menu\
+**Right click**: Menu (or selection menu when a selection is active)\
 **Mouse wheel up**: Zoom in\
 **Mouse wheel down**: Zoom out\
 **4th mouse button**: Previous image\
 **5th mouse button**: Next image\
 **Left button double click**: Original size\
-**Middle button double click**: Fit to screen
+**Middle button double click**: Fit to screen\
+**Ctrl + Left drag**: Select area\
+**Ctrl + Left click (in selection)**: Crop
 
 ## History
 
@@ -205,6 +213,19 @@ This application uses a trimmed-down local copy of the GDI+ support library: [gd
 - Added more granular zoom levels, including up to 5000%
 - Sorted available language choices alphabetically
 - Added GitHub repository access from the menu
+
+### v1.10: 24/12/2026
+- Added rectangular area selection with dimmed overlay, dashed border, live pixel dimensions tooltip, and crosshair cursor
+- Added selection mode toggle (`Ctrl+R` or menu) and quick `Ctrl + Left drag` selection without leaving normal window-drag mode
+- Added in-memory cropping (`Enter`, `Numpad Enter`, `Ctrl + Left click` inside selection, or menu), keeping the cropped image fixed at its exact screen position
+- Added dedicated right-click context menu when a selection is active (Crop, Copy Selection, Cut Selection, Clear Selection to white, Undo, Cancel Selection)
+- Updated `Ctrl+C` to copy only the selected region when a selection is active
+- Added `Ctrl+X` to cut the selected area (copies to clipboard and fills with white) and `Del` to clear the selected area to white without deleting the file
+- Added single-step `Undo` (`Ctrl+Z`) for Crop, Cut, and Clear operations
+- Added menu icons for Cut (`shell32.dll`, 260) and Undo (`shell32.dll`, 296)
+- Fixed saving the window's last top-left position on exit when not minimized (falling back to `0,0` if off-screen)
+- Fixed switching to larger images when "Center Image" is disabled so the top-left corner position stays fixed
+- Updated all 9 language files (`ar`, `de`, `en`, `es`, `fr`, `it`, `ru`, `tr`, `zh`) with the new menu and shortcut strings
 
 ## Credits
 
