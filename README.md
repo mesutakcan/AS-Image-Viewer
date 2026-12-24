@@ -1,14 +1,15 @@
 # AS Image Viewer v1.10
 
+[![Version](https://img.shields.io/badge/Version-1.10-brightgreen.svg)](https://github.com/mesutakcan/AS-Image-Viewer/releases)
+[![GitHub release](https://img.shields.io/github/v/release/mesutakcan/AS-Image-Viewer)](https://github.com/mesutakcan/AS-Image-Viewer/releases)
 [![AutoHotkey](https://img.shields.io/badge/Language-AutoHotkey_v2-green.svg)](https://www.autohotkey.com/)
 [![Platform](https://img.shields.io/badge/Platform-Windows-blue.svg)](https://www.microsoft.com/windows)
-[![License](https://img.shields.io/badge/License-GPL_v3-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/Version-1.10-brightgreen.svg)](https://github.com/mesutakcan/AS-Image-Viewer/releases) 
+[![License](https://img.shields.io/github/license/mesutakcan/AS-Image-Viewer)](https://github.com/mesutakcan/AS-Image-Viewer/blob/main/LICENSE)
+[![GitHub downloads](https://img.shields.io/github/downloads/mesutakcan/AS-Image-Viewer/total)](https://github.com/mesutakcan/AS-Image-Viewer/releases)
 
-![GitHub stars](https://img.shields.io/github/stars/mesutakcan/AS-Image-Viewer?style=social)
-![GitHub forks](https://img.shields.io/github/forks/mesutakcan/AS-Image-Viewer?style=social)
-![GitHub issues](https://img.shields.io/github/issues/mesutakcan/AS-Image-Viewer)
-[![Downloads](https://img.shields.io/github/downloads/mesutakcan/AS-Image-Viewer/total)](https://github.com/mesutakcan/AS-Image-Viewer/releases)
+[![GitHub issues](https://img.shields.io/github/issues/mesutakcan/AS-Image-Viewer)](https://github.com/mesutakcan/AS-Image-Viewer/issues)
+[![GitHub stars](https://img.shields.io/github/stars/mesutakcan/AS-Image-Viewer?style=social)](https://github.com/mesutakcan/AS-Image-Viewer/stargazers)
+[![GitHub forks](https://img.shields.io/github/forks/mesutakcan/AS-Image-Viewer?style=social)](https://github.com/mesutakcan/AS-Image-Viewer/forks)
 
 AS Image Viewer is a minimalist image viewer application that uses GDI+ for rendering. It supports multiple image formats and allows easy navigation and management through a simple GUI interface.
 
